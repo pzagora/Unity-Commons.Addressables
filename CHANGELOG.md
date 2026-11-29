@@ -2,6 +2,12 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres to Semantic Versioning.
 
+## [1.4.2]
+
+### Fixed
+
+- Match the shared inspector gutters on Content Delivery assets and animate their foldouts and the scope debugger disclosures.
+
 ## [1.4.1]
 
 ### Fixed

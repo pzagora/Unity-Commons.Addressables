@@ -7,6 +7,8 @@ namespace Commons.Addressables.Editor
     [CustomEditor(typeof(ContentDeliverySettings))]
     internal sealed class ContentDeliverySettingsEditor : UnityEditor.Editor
     {
+        public override bool UseDefaultMargins() => false;
+
         public override VisualElement CreateInspectorGUI()
         {
             var root = InspectorLayout.Create();
