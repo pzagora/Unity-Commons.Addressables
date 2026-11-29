@@ -2,6 +2,12 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres to Semantic Versioning.
 
+## [1.4.1]
+
+### Fixed
+
+- Restyle the Commons Addressables settings page, delivery settings asset and live scope debugger.
+
 ## [1.4.0]
 
 ### Added

@@ -2,7 +2,8 @@ using System.Collections.Generic;
 using System.Linq;
 using Commons.Editor;
 using UnityEditor;
-using UnityEngine;
+using UnityEditor.UIElements;
+using UnityEngine.UIElements;
 
 namespace Commons.Addressables.Editor
 {
@@ -69,7 +70,6 @@ namespace Commons.Addressables.Editor
         private const string MISSING_URLS_FORMAT = "Set the {0} URL; remote content can't load from {0} without it.";
         private const string SETTINGS_ASSET_LABEL = "Settings Asset";
         private const string CREATE_BUTTON = "Create";
-        private const float CREATE_BUTTON_WIDTH = 70f;
         private const string EDITOR_SOURCE_FORMAT = "The Editor loads remote content from {0} ({1}).";
         private const string CATALOG_HELP_FORMAT =
             "The remote catalog is catalog_{0}. Unversioned, every release overwrites it and all installed builds get the " +
@@ -93,15 +93,12 @@ namespace Commons.Addressables.Editor
 
         private static readonly string[] Keywords = { "Addressables", "Conventions", "Keys", "Validation", "Groups", "Content Delivery", "CDN" };
 
-        private static readonly string[] DeliveryProperties =
-            { "liveUrl", "developmentUrl", "localUrl", "editor", "developmentBuilds", "releaseBuilds" };
-
         [SettingsProvider]
         public static SettingsProvider Create()
             => new(SETTINGS_PATH, SettingsScope.Project)
             {
                 label = SETTINGS_LABEL,
-                guiHandler = _ => Draw(),
+                activateHandler = (_, root) => Draw(root),
                 keywords = new HashSet<string>(Keywords)
             };
 
@@ -109,137 +106,173 @@ namespace Commons.Addressables.Editor
         private static void Open()
             => SettingsService.OpenProjectSettings(SETTINGS_PATH);
 
-        private static void Draw()
+        private static void Draw(VisualElement root)
         {
+            root.Clear();
             var settings = AddressablesConventionSettings.instance;
             var serialized = new SerializedObject(settings);
-            serialized.Update();
+            var scroll = InspectorLayout.AddSettingsScrollView(root);
+            var layout = InspectorLayout.Create(projectSettings: true);
+            scroll.Add(layout);
 
-            EditorHelper.CenteredLabel(CONVENTIONS_HEADER);
-            EditorGUILayout.HelpBox(string.Format(CONVENTIONS_HELP, settings.ConventionFolder), MessageType.None);
-            EditorGUILayout.PropertyField(serialized.FindProperty(APPLY_CONVENTIONS_PROPERTY));
-            EditorGUILayout.PropertyField(serialized.FindProperty(CONVENTION_FOLDER_PROPERTY));
-            if (GUILayout.Button(APPLY_BUTTON))
-                CommonsLog.Event(LOG_SOURCE, string.Format(APPLIED_FORMAT, AddressablesConventions.ApplyAll()));
+            var conventions = InspectorLayout.AddSection(layout, CONVENTIONS_HEADER);
+            var conventionsHelp = InspectorLayout.Hint("");
+            conventions.Add(conventionsHelp);
+            conventions.Add(Checkbox(APPLY_CONVENTIONS_PROPERTY));
+            conventions.Add(Field(CONVENTION_FOLDER_PROPERTY));
+            conventions.Add(InspectorLayout.ActionButton(APPLY_BUTTON, () =>
+                CommonsLog.Event(LOG_SOURCE, string.Format(APPLIED_FORMAT, AddressablesConventions.ApplyAll()))));
 
-            EditorHelper.CenteredLabel(KEYS_HEADER);
-            EditorGUILayout.HelpBox(KEYS_HELP, MessageType.None);
-            EditorGUILayout.PropertyField(serialized.FindProperty(GENERATE_KEYS_PROPERTY));
-            EditorGUILayout.PropertyField(serialized.FindProperty(KEYS_PATH_PROPERTY));
-            EditorGUILayout.PropertyField(serialized.FindProperty(KEYS_NAMESPACE_PROPERTY));
-            EditorGUILayout.PropertyField(serialized.FindProperty(KEYS_CLASS_PROPERTY));
-            EditorGUILayout.PropertyField(
-                serialized.FindProperty(FORCE_PASCAL_CASE_PROPERTY),
-                new GUIContent(FORCE_PASCAL_CASE_LABEL, FORCE_PASCAL_CASE_TOOLTIP)
-            );
+            var keys = InspectorLayout.AddSection(layout, KEYS_HEADER);
+            keys.Add(InspectorLayout.Hint(KEYS_HELP));
+            keys.Add(Checkbox(GENERATE_KEYS_PROPERTY));
+            keys.Add(Field(KEYS_PATH_PROPERTY));
+            keys.Add(Field(KEYS_NAMESPACE_PROPERTY));
+            keys.Add(Field(KEYS_CLASS_PROPERTY));
+            keys.Add(InspectorLayout.Checkbox(serialized.FindProperty(FORCE_PASCAL_CASE_PROPERTY),
+                FORCE_PASCAL_CASE_LABEL, FORCE_PASCAL_CASE_TOOLTIP));
+            keys.Add(InspectorLayout.ActionButton(GENERATE_BUTTON, () =>
+                CommonsLog.Event(LOG_SOURCE, AddressableKeysGenerator.Generate() ? GENERATED_MESSAGE : UNCHANGED_MESSAGE)));
 
-            if (serialized.ApplyModifiedPropertiesWithoutUndo())
+            var validation = InspectorLayout.AddSection(layout, VALIDATION_HEADER);
+            validation.Add(Checkbox(VALIDATE_ON_BUILD_PROPERTY));
+            validation.Add(Checkbox(CHECK_DUPLICATES_PROPERTY));
+            validation.Add(Checkbox(FAIL_BUILD_PROPERTY));
+            validation.Add(InspectorLayout.ActionButton(VALIDATE_BUTTON, () => AddressablesValidator.Validate(out _)));
+
+            var delivery = InspectorLayout.AddSection(layout, DELIVERY_HEADER);
+            delivery.Add(InspectorLayout.Hint(DELIVERY_HELP));
+            var picker = InspectorLayout.AlignField(new ObjectField(SETTINGS_ASSET_LABEL)
+                { objectType = typeof(ContentDeliverySettings), allowSceneObjects = false });
+            picker.style.flexGrow = 1;
+            picker.style.minWidth = 0;
+            var create = InspectorLayout.ActionButton(CREATE_BUTTON, null);
+            var pickerRow = new VisualElement { style = { flexDirection = FlexDirection.Row } };
+            pickerRow.Add(picker);
+            pickerRow.Add(create);
+            delivery.Add(pickerRow);
+            var deliveryFields = new VisualElement();
+            delivery.Add(deliveryFields);
+            var deliveryWarning = new HelpBox("", HelpBoxMessageType.Warning);
+            delivery.Add(deliveryWarning);
+            var editorSource = InspectorLayout.Hint("");
+            delivery.Add(editorSource);
+
+            var remote = InspectorLayout.AddSection(layout, REMOTE_GROUPS_HEADER);
+            remote.Add(InspectorLayout.Hint(REMOTE_GROUPS_HELP));
+            remote.Add(Checkbox(REMOTE_ONLY_PROPERTY));
+            var allowed = InspectorLayout.ArrayField(serialized.FindProperty(GROUPS_ALLOWED_IN_APP_PROPERTY));
+            remote.Add(allowed);
+
+            var catalog = InspectorLayout.AddSection(layout, CATALOG_HEADER);
+            catalog.Add(Checkbox(VERSIONED_CATALOGS_PROPERTY));
+            var catalogVersion = Field(CATALOG_VERSION_PROPERTY);
+            catalog.Add(catalogVersion);
+            var catalogHelp = InspectorLayout.Hint("");
+            catalog.Add(catalogHelp);
+
+            var setup = InspectorLayout.AddSection(layout, SETUP_HEADER);
+            var setupStatus = new HelpBox();
+            setup.Add(setupStatus);
+            var apply = InspectorLayout.ActionButton(APPLY_SETUP_BUTTON, null, primary: true);
+            setup.Add(apply);
+            var localWarning = new HelpBox("", HelpBoxMessageType.Warning);
+            setup.Add(localWarning);
+            var makeRemote = InspectorLayout.ActionButton(MAKE_REMOTE_BUTTON, null);
+            setup.Add(makeRemote);
+
+            ContentDeliverySettings displayedAsset = null;
+            create.clicked += () =>
             {
-                settings.SaveSettings();
-                AddressableKeysGenerator.Schedule();
-            }
-
-            if (GUILayout.Button(GENERATE_BUTTON))
-                CommonsLog.Event(LOG_SOURCE, AddressableKeysGenerator.Generate() ? GENERATED_MESSAGE : UNCHANGED_MESSAGE);
-
-            EditorHelper.CenteredLabel(VALIDATION_HEADER);
-            EditorGUILayout.PropertyField(serialized.FindProperty(VALIDATE_ON_BUILD_PROPERTY));
-            EditorGUILayout.PropertyField(serialized.FindProperty(CHECK_DUPLICATES_PROPERTY));
-            EditorGUILayout.PropertyField(serialized.FindProperty(FAIL_BUILD_PROPERTY));
-            if (GUILayout.Button(VALIDATE_BUTTON))
-                AddressablesValidator.Validate(out _);
-
-            DrawDelivery();
-
-            EditorHelper.CenteredLabel(REMOTE_GROUPS_HEADER);
-            EditorGUILayout.HelpBox(REMOTE_GROUPS_HELP, MessageType.None);
-            EditorGUILayout.PropertyField(serialized.FindProperty(REMOTE_ONLY_PROPERTY));
-            if (settings.RemoteOnly)
-                EditorGUILayout.PropertyField(serialized.FindProperty(GROUPS_ALLOWED_IN_APP_PROPERTY), true);
-
-            EditorHelper.CenteredLabel(CATALOG_HEADER);
-            EditorGUILayout.PropertyField(serialized.FindProperty(VERSIONED_CATALOGS_PROPERTY));
-            if (settings.VersionedCatalogs)
-                EditorGUILayout.PropertyField(serialized.FindProperty(CATALOG_VERSION_PROPERTY));
-
-            if (serialized.ApplyModifiedPropertiesWithoutUndo())
-                settings.SaveSettings();
-
-            EditorGUILayout.HelpBox(string.Format(CATALOG_HELP_FORMAT, ContentDeliverySetup.CatalogName), MessageType.None);
-
-            DrawSetup(settings);
-        }
-
-        private static void DrawDelivery()
-        {
-            EditorHelper.CenteredLabel(DELIVERY_HEADER);
-            EditorGUILayout.HelpBox(DELIVERY_HELP, MessageType.None);
-
-            var active = ContentDeliveryRegistry.Active;
-            using (new EditorGUILayout.HorizontalScope())
+                ContentDeliveryRegistry.CreateAndActivate();
+                Refresh();
+            };
+            apply.clicked += () =>
             {
-                var selected = (ContentDeliverySettings)EditorGUILayout.ObjectField(
-                    SETTINGS_ASSET_LABEL, active, typeof(ContentDeliverySettings), false);
-                if (selected != active)
-                    ContentDeliveryRegistry.SetActive(selected);
-
-                if (active == null && GUILayout.Button(CREATE_BUTTON, GUILayout.Width(CREATE_BUTTON_WIDTH)))
-                    ContentDeliveryRegistry.CreateAndActivate();
-            }
-
-            var settings = ContentDeliveryRegistry.Active;
-            if (settings == null)
+                CommonsLog.Event(LOG_SOURCE, string.Format(SETUP_APPLIED_FORMAT, ContentDeliverySetup.Apply()));
+                Refresh();
+            };
+            makeRemote.clicked += () =>
             {
-                EditorGUILayout.HelpBox(NO_ASSET_WARNING, MessageType.Warning);
-            }
-            else
-            {
-                var serialized = new SerializedObject(settings);
-                serialized.Update();
-                foreach (var property in DeliveryProperties)
-                    EditorGUILayout.PropertyField(serialized.FindProperty(property));
-                serialized.ApplyModifiedProperties();
-
-                foreach (var environment in new[] { ContentEnvironment.Live, ContentEnvironment.Development })
-                {
-                    if (string.IsNullOrWhiteSpace(settings.UrlFor(environment)))
-                        EditorGUILayout.HelpBox(string.Format(MISSING_URLS_FORMAT, environment), MessageType.Warning);
-                }
-            }
-
-            EditorGUILayout.HelpBox(string.Format(EDITOR_SOURCE_FORMAT, ContentDelivery.UrlFor(ContentDelivery.Environment), ContentDelivery.Environment), MessageType.Info);
-        }
-
-        private static void DrawSetup(AddressablesConventionSettings settings)
-        {
-            EditorHelper.CenteredLabel(SETUP_HEADER);
-            if (!ContentDeliverySetup.HasSettings)
-            {
-                EditorGUILayout.HelpBox(NO_ADDRESSABLES_SETTINGS, MessageType.None);
-                return;
-            }
-
-            if (ContentDeliverySetup.IsApplied)
-            {
-                EditorGUILayout.HelpBox(SETUP_APPLIED, MessageType.None);
-            }
-            else
-            {
-                EditorGUILayout.HelpBox(SETUP_MISSING, MessageType.Warning);
-                if (GUILayout.Button(APPLY_SETUP_BUTTON))
-                    CommonsLog.Event(LOG_SOURCE, string.Format(SETUP_APPLIED_FORMAT, ContentDeliverySetup.Apply()));
-            }
-
-            if (!settings.RemoteOnly)
-                return;
-
-            var localGroups = ContentDeliverySetup.LocalGroups();
-            if (localGroups.Count == 0)
-                return;
-
-            EditorGUILayout.HelpBox(string.Format(LOCAL_GROUPS_FORMAT, string.Join(GROUP_SEPARATOR, localGroups.Select(group => group.Name))), MessageType.Warning);
-            if (GUILayout.Button(MAKE_REMOTE_BUTTON))
                 CommonsLog.Event(LOG_SOURCE, string.Format(MADE_REMOTE_FORMAT, ContentDeliverySetup.MakeGroupsRemote()));
+                Refresh();
+            };
+            picker.RegisterValueChangedCallback(evt =>
+            {
+                ContentDeliveryRegistry.SetActive(evt.newValue as ContentDeliverySettings);
+                Refresh();
+            });
+            layout.Bind(serialized);
+            var keyOptions = GetKeyOptions();
+            layout.TrackSerializedObjectValue(serialized, _ =>
+            {
+                settings.SaveSettings();
+                var updatedOptions = GetKeyOptions();
+                if (updatedOptions != keyOptions)
+                {
+                    keyOptions = updatedOptions;
+                    AddressableKeysGenerator.Schedule();
+                }
+                Refresh();
+            });
+            layout.schedule.Execute(Refresh).Every(500);
+            Refresh();
+
+            Toggle Checkbox(string name) => InspectorLayout.Checkbox(serialized.FindProperty(name));
+            PropertyField Field(string name) => InspectorLayout.Field(serialized.FindProperty(name));
+            (bool, string, string, string, bool) GetKeyOptions() => (
+                settings.CanGenerateKeys, settings.KeysPath, settings.KeysNamespace, settings.KeysClass,
+                settings.ForcePascalCaseClassNames);
+
+            void Refresh()
+            {
+                var active = ContentDeliveryRegistry.Active;
+                if (displayedAsset != active)
+                {
+                    displayedAsset = active;
+                    picker.SetValueWithoutNotify(active);
+                    deliveryFields.Unbind();
+                    deliveryFields.Clear();
+                    if (active != null)
+                    {
+                        var deliverySerialized = new SerializedObject(active);
+                        ContentDeliverySettingsEditor.AddFields(deliveryFields, deliveryFields, deliverySerialized);
+                        deliveryFields.Bind(deliverySerialized);
+                        deliveryFields.TrackSerializedObjectValue(deliverySerialized, _ => Refresh());
+                    }
+                }
+
+                conventionsHelp.text = string.Format(CONVENTIONS_HELP, settings.ConventionFolder);
+                SetVisible(create, active == null);
+                var missingUrls = active == null
+                    ? NO_ASSET_WARNING
+                    : string.Join("\n", new[] { ContentEnvironment.Live, ContentEnvironment.Development }
+                        .Where(environment => string.IsNullOrWhiteSpace(active.UrlFor(environment)))
+                        .Select(environment => string.Format(MISSING_URLS_FORMAT, environment)));
+                deliveryWarning.text = missingUrls;
+                SetVisible(deliveryWarning, missingUrls.Length != 0);
+                var environment = ContentDelivery.Environment;
+                editorSource.text = string.Format(EDITOR_SOURCE_FORMAT, ContentDelivery.UrlFor(environment), environment);
+
+                SetVisible(allowed, settings.RemoteOnly);
+                SetVisible(catalogVersion, settings.VersionedCatalogs);
+                catalogHelp.text = string.Format(CATALOG_HELP_FORMAT, ContentDeliverySetup.CatalogName);
+
+                var hasSettings = ContentDeliverySetup.HasSettings;
+                var isApplied = hasSettings && ContentDeliverySetup.IsApplied;
+                setupStatus.text = !hasSettings ? NO_ADDRESSABLES_SETTINGS : isApplied ? SETUP_APPLIED : SETUP_MISSING;
+                setupStatus.messageType = hasSettings && !isApplied ? HelpBoxMessageType.Warning : HelpBoxMessageType.Info;
+                SetVisible(apply, hasSettings && !isApplied);
+                var localGroups = hasSettings && settings.RemoteOnly ? ContentDeliverySetup.LocalGroups() : null;
+                var hasLocalGroups = localGroups?.Count > 0;
+                if (hasLocalGroups)
+                    localWarning.text = string.Format(LOCAL_GROUPS_FORMAT, string.Join(GROUP_SEPARATOR, localGroups.Select(group => group.Name)));
+                SetVisible(localWarning, hasLocalGroups);
+                SetVisible(makeRemote, hasLocalGroups);
+            }
         }
+
+        private static void SetVisible(VisualElement element, bool visible)
+            => element.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
     }
 }

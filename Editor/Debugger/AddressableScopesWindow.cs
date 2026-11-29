@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Commons.Editor;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace Commons.Addressables.Editor
 {
@@ -35,18 +38,16 @@ namespace Commons.Addressables.Editor
         private const string EMPTY_EDIT_HELP = "Enter Play mode to inspect AssetScopes. Turn on 'Capture Load Stacks' first to record where each handle was loaded.";
         private const string EDIT_MODE_HELP = "Scopes still listed outside Play mode were never disposed (or belong to editor tooling).";
 
-        private const double REPAINT_INTERVAL_SECONDS = 0.5;
+        private const long REPAINT_INTERVAL_MILLISECONDS = 500;
         private const int GUID_LENGTH = 32;
         private const float STACK_HEIGHT = 120f;
 
         private readonly HashSet<AssetScope> _expandedScopes = new();
         private readonly HashSet<AssetScopeEntry> _expandedStacks = new();
 
-        private Vector2 _scroll;
         private string _search = string.Empty;
         private bool _suspectsOnly;
         private bool _showByKey;
-        private double _lastRepaint;
 
         [MenuItem(MENU_PATH)]
         private static void Open()
@@ -56,71 +57,92 @@ namespace Commons.Addressables.Editor
         private static void RestoreCaptureSetting()
             => AssetScopeRegistry.CaptureStackTraces = EditorPrefs.GetBool(CAPTURE_STACKS_PREF, false);
 
-        private void OnEnable()
-            => EditorApplication.update += RepaintPeriodically;
-
-        private void OnDisable()
-            => EditorApplication.update -= RepaintPeriodically;
-
-        private void RepaintPeriodically()
+        private void CreateGUI()
         {
-            if (EditorApplication.timeSinceStartup - _lastRepaint < REPAINT_INTERVAL_SECONDS)
-                return;
+            var layout = InspectorLayout.Create(projectSettings: true);
+            layout.style.flexGrow = 1;
+            rootVisualElement.Add(layout);
+            var controls = InspectorLayout.AddSection(layout, TITLE);
+            var filters = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+            controls.Add(filters);
+            var summary = InspectorLayout.Hint("");
+            controls.Add(summary);
+            var scroll = InspectorLayout.AddSettingsScrollView(layout);
+            var results = InspectorLayout.Create(projectSettings: true);
+            scroll.Add(results);
+            var currentScopes = Array.Empty<(AssetScope Scope, bool OwnerDestroyed)>();
+            var currentEntries = Array.Empty<AssetScopeEntry>();
+            var playing = EditorApplication.isPlaying;
+            var liveLabels = new List<Action>();
 
-            _lastRepaint = EditorApplication.timeSinceStartup;
-            Repaint();
-        }
-
-        private void OnGUI()
-        {
-            DrawToolbar();
-
-            var scopes = AssetScopeRegistry.All.Where(Matches).ToList();
-            var handles = scopes.Sum(scope => scope.HandleCount);
-            var suspects = scopes.Count(scope => scope.IsOwnerDestroyed);
-
-            EditorGUILayout.LabelField(string.Format(SUMMARY_FORMAT, scopes.Count, handles, suspects), EditorStyles.miniBoldLabel);
-
-            if (scopes.Count == 0)
+            AddToggle(CAPTURE_STACKS_LABEL, AssetScopeRegistry.CaptureStackTraces, value =>
             {
-                EditorGUILayout.HelpBox(EditorApplication.isPlaying ? EMPTY_PLAYING_HELP : EMPTY_EDIT_HELP, MessageType.Info);
-                return;
+                AssetScopeRegistry.CaptureStackTraces = value;
+                EditorPrefs.SetBool(CAPTURE_STACKS_PREF, value);
+            });
+            AddToggle(SUSPECTS_ONLY_LABEL, _suspectsOnly, value =>
+            {
+                _suspectsOnly = value;
+                Refresh(force: true);
+            });
+            AddToggle(BY_KEY_LABEL, _showByKey, value =>
+            {
+                _showByKey = value;
+                Refresh(force: true);
+            });
+            filters.Add(InspectorLayout.ActionButton(PROFILER_LABEL,
+                () => EditorApplication.ExecuteMenuItem(PROFILER_MENU_PATH)));
+            var search = InspectorLayout.AlignField(new TextField("Search") { value = _search });
+            search.RegisterValueChangedCallback(evt =>
+            {
+                _search = evt.newValue;
+                Refresh(force: true);
+            });
+            controls.Add(search);
+
+            layout.schedule.Execute(() => Refresh()).Every(REPAINT_INTERVAL_MILLISECONDS);
+            Refresh(force: true);
+
+            void AddToggle(string label, bool value, Action<bool> changed)
+            {
+                var toggle = new Toggle { text = label, value = value };
+                toggle.AddToClassList("zagora-toggle");
+                toggle.RegisterValueChangedCallback(evt => changed(evt.newValue));
+                filters.Add(toggle);
             }
 
-            if (!EditorApplication.isPlaying)
-                EditorGUILayout.HelpBox(EDIT_MODE_HELP, MessageType.Warning);
-
-            _scroll = EditorGUILayout.BeginScrollView(_scroll);
-
-            if (_showByKey)
-                DrawByKey(scopes);
-            else
-                foreach (var scope in scopes)
-                    DrawScope(scope);
-
-            EditorGUILayout.EndScrollView();
-        }
-
-        private void DrawToolbar()
-        {
-            using (new EditorGUILayout.HorizontalScope(EditorStyles.toolbar))
+            void Refresh(bool force = false)
             {
-                var capture = GUILayout.Toggle(AssetScopeRegistry.CaptureStackTraces, CAPTURE_STACKS_LABEL, EditorStyles.toolbarButton);
-                if (capture != AssetScopeRegistry.CaptureStackTraces)
+                var scopes = AssetScopeRegistry.All.Where(Matches).ToArray();
+                var scopeState = scopes.Select(scope => (scope, scope.IsOwnerDestroyed)).ToArray();
+                var entries = scopes.SelectMany(scope => scope.Entries).ToArray();
+                var isPlaying = EditorApplication.isPlaying;
+                summary.text = string.Format(SUMMARY_FORMAT, scopes.Length, entries.Length,
+                    scopeState.Count(state => state.IsOwnerDestroyed));
+
+                if (force || playing != isPlaying || !currentScopes.SequenceEqual(scopeState) ||
+                    !currentEntries.SequenceEqual(entries))
                 {
-                    AssetScopeRegistry.CaptureStackTraces = capture;
-                    EditorPrefs.SetBool(CAPTURE_STACKS_PREF, capture);
+                    currentScopes = scopeState;
+                    currentEntries = entries;
+                    playing = isPlaying;
+                    liveLabels.Clear();
+                    results.Clear();
+
+                    if (scopes.Length == 0)
+                        results.Add(new HelpBox(playing ? EMPTY_PLAYING_HELP : EMPTY_EDIT_HELP, HelpBoxMessageType.Info));
+                    else if (!playing)
+                        results.Add(new HelpBox(EDIT_MODE_HELP, HelpBoxMessageType.Warning));
+
+                    if (_showByKey)
+                        DrawByKey(results, entries);
+                    else
+                        foreach (var scope in scopes)
+                            DrawScope(results, scope, liveLabels);
                 }
 
-                _suspectsOnly = GUILayout.Toggle(_suspectsOnly, SUSPECTS_ONLY_LABEL, EditorStyles.toolbarButton);
-                _showByKey = GUILayout.Toggle(_showByKey, BY_KEY_LABEL, EditorStyles.toolbarButton);
-
-                _search = EditorGUILayout.TextField(_search, EditorStyles.toolbarSearchField);
-
-                GUILayout.FlexibleSpace();
-
-                if (GUILayout.Button(PROFILER_LABEL, EditorStyles.toolbarButton))
-                    EditorApplication.ExecuteMenuItem(PROFILER_MENU_PATH);
+                foreach (var update in liveLabels)
+                    update();
             }
         }
 
@@ -138,91 +160,76 @@ namespace Commons.Addressables.Editor
         private bool Contains(string text)
             => text != null && text.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0;
 
-        private void DrawScope(AssetScope scope)
+        private void DrawScope(VisualElement parent, AssetScope scope, List<Action> liveLabels)
         {
-            var age = Time.realtimeSinceStartup - scope.CreatedAt;
-            var expanded = _expandedScopes.Contains(scope);
-            var header = string.Format(SCOPE_HEADER_FORMAT, scope.Name, scope.HandleCount, age);
-
-            using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+            var section = InspectorLayout.AddSection(parent, "Scope");
+            var foldout = new Foldout { value = _expandedScopes.Contains(scope) };
+            liveLabels.Add(() => foldout.text = string.Format(SCOPE_HEADER_FORMAT, scope.Name, scope.HandleCount,
+                Time.realtimeSinceStartup - scope.CreatedAt));
+            foldout.RegisterValueChangedCallback(evt =>
             {
-                var nowExpanded = EditorGUILayout.Foldout(expanded, header, true);
-                if (nowExpanded != expanded)
-                {
-                    if (nowExpanded)
-                        _expandedScopes.Add(scope);
-                    else
-                        _expandedScopes.Remove(scope);
-                }
-
-                DrawOwner(scope);
-
-                if (!nowExpanded)
+                if (evt.target != foldout)
                     return;
 
-                EditorGUI.indentLevel++;
-                foreach (var entry in scope.Entries)
-                    DrawEntry(entry);
-                EditorGUI.indentLevel--;
-            }
-        }
-
-        private static void DrawOwner(AssetScope scope)
-        {
-            if (scope.IsOwnerDestroyed)
-            {
-                EditorGUILayout.HelpBox(OWNER_DESTROYED_LABEL, MessageType.Error);
-                return;
-            }
-
-            using (new EditorGUI.DisabledScope(true))
-            {
-                if (scope.Owner != null)
-                    EditorGUILayout.ObjectField(scope.Owner, typeof(UnityEngine.Object), true);
+                if (evt.newValue)
+                    _expandedScopes.Add(scope);
                 else
-                    EditorGUILayout.LabelField(NO_OWNER_LABEL, EditorStyles.miniLabel);
+                    _expandedScopes.Remove(scope);
+            });
+            section.Add(foldout);
+            if (scope.IsOwnerDestroyed)
+                section.Add(new HelpBox(OWNER_DESTROYED_LABEL, HelpBoxMessageType.Error));
+            else if (scope.Owner != null)
+            {
+                var owner = new ObjectField("Owner") { value = scope.Owner, allowSceneObjects = true };
+                owner.SetEnabled(false);
+                section.Add(InspectorLayout.AlignField(owner));
             }
+            else
+                section.Add(InspectorLayout.Hint(NO_OWNER_LABEL));
+
+            foreach (var entry in scope.Entries)
+                DrawEntry(foldout, entry, liveLabels);
         }
 
-        private void DrawEntry(AssetScopeEntry entry)
+        private void DrawEntry(VisualElement parent, AssetScopeEntry entry, List<Action> liveLabels)
         {
-            var valid = entry.Handle.IsValid();
-            var status = valid ? entry.Handle.Status.ToString() : RELEASED_STATUS;
-            var progress = valid ? entry.Handle.PercentComplete : 0f;
-            var age = Time.realtimeSinceStartup - entry.LoadedAt;
-            var label = string.Format(ENTRY_FORMAT,
-                DescribeKey(entry.Key), entry.AssetType.Name, status, progress, entry.IsInstance ? INSTANCE_SUFFIX : string.Empty, age);
-
-            EditorGUILayout.LabelField(label, EditorStyles.miniLabel);
-
+            var label = InspectorLayout.Hint("");
+            liveLabels.Add(() =>
+            {
+                var valid = entry.Handle.IsValid();
+                var status = valid ? entry.Handle.Status.ToString() : RELEASED_STATUS;
+                var progress = valid ? entry.Handle.PercentComplete : 0f;
+                label.text = string.Format(ENTRY_FORMAT, DescribeKey(entry.Key), entry.AssetType.Name, status,
+                    progress, entry.IsInstance ? INSTANCE_SUFFIX : string.Empty, Time.realtimeSinceStartup - entry.LoadedAt);
+            });
+            parent.Add(label);
             if (string.IsNullOrEmpty(entry.StackTrace))
                 return;
 
-            var expanded = _expandedStacks.Contains(entry);
-            var nowExpanded = EditorGUILayout.Foldout(expanded, LOAD_STACK_LABEL, true);
-            if (nowExpanded != expanded)
+            var stack = new Foldout { text = LOAD_STACK_LABEL, value = _expandedStacks.Contains(entry) };
+            var text = new TextField { value = entry.StackTrace, multiline = true, isReadOnly = true };
+            text.style.height = STACK_HEIGHT;
+            stack.Add(text);
+            stack.RegisterValueChangedCallback(evt =>
             {
-                if (nowExpanded)
+                if (evt.newValue)
                     _expandedStacks.Add(entry);
                 else
                     _expandedStacks.Remove(entry);
-            }
-
-            if (nowExpanded)
-                EditorGUILayout.SelectableLabel(entry.StackTrace, EditorStyles.textArea, GUILayout.Height(STACK_HEIGHT));
+            });
+            parent.Add(stack);
         }
 
-        private static void DrawByKey(IEnumerable<AssetScope> scopes)
+        private static void DrawByKey(VisualElement parent, IEnumerable<AssetScopeEntry> entries)
         {
-            var counts = scopes
-                .SelectMany(scope => scope.Entries)
-                .GroupBy(entry => DescribeKey(entry.Key))
+            var counts = entries.GroupBy(entry => DescribeKey(entry.Key))
                 .Select(group => (Key: group.Key, Count: group.Count()))
                 .OrderByDescending(pair => pair.Count)
                 .ThenBy(pair => pair.Key, StringComparer.Ordinal);
 
             foreach (var (key, count) in counts)
-                EditorGUILayout.LabelField(string.Format(KEY_COUNT_FORMAT, key, count), EditorStyles.miniLabel);
+                parent.Add(InspectorLayout.Hint(string.Format(KEY_COUNT_FORMAT, key, count)));
         }
 
         private static string DescribeKey(string key)
