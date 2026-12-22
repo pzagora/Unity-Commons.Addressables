@@ -2,6 +2,12 @@
 
 All notable changes to this package are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres to Semantic Versioning.
 
+## [1.5.0]
+
+### Added
+
+- `AddressablesContent.DownloadIfChangedAsync(key)` downloads a key or label only when it has bundles that aren't cached yet and returns whether it did, so mid-session content updates can tell which content to reload.
+
 ## [1.4.2]
 
 ### Fixed

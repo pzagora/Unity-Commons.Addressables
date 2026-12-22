@@ -112,6 +112,22 @@ namespace Commons.Addressables
             }
         }
 
+        /// <summary>
+        /// Downloads the key or label only when it has bundles that aren't cached yet, such as after a catalog update.
+        /// Returns <c>true</c> when something was downloaded, so the caller knows to reload that content.
+        /// </summary>
+        public static async UniTask<bool> DownloadIfChangedAsync(object key, IProgress<float> progress = null, CancellationToken ct = default)
+        {
+            if (key == null || await GetDownloadSizeAsync(key, ct) <= 0)
+            {
+                progress?.Report(COMPLETE_PROGRESS);
+                return false;
+            }
+
+            await DownloadAsync(key, progress, ct);
+            return true;
+        }
+
         private static void Release(AsyncOperationHandle handle)
         {
             if (handle.IsValid())

@@ -53,7 +53,15 @@ await AsyncPipeline
     .RunAsync(progress, ct);
 ```
 
-`AddressablesContent` exposes the same operations directly, plus `GetDownloadSizeAsync` for "download N MB?" prompts.
+`AddressablesContent` exposes the same operations directly, plus `GetDownloadSizeAsync` for "download N MB?" prompts
+and `DownloadIfChangedAsync`, which downloads a key or label only when it has uncached bundles and returns whether it
+did. Use it after a mid-session `UpdateCatalogsAsync` to know which content to reload:
+
+```csharp
+if (await AddressablesContent.UpdateCatalogsAsync()
+    && await AddressablesContent.DownloadIfChangedAsync("Localization"))
+    await localization.Refresh();
+```
 
 ## Content delivery
 
